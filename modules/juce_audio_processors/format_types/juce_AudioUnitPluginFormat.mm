@@ -90,7 +90,14 @@ public:
 
       #if JUCE_MAC
         if (pluginView != nil)
+        {
+            // The view of a plug-in running in another process arrives with a placeholder frame;
+            // the size its view controller asks for is the one to show it at.
+            if (plugin.isLoadedOutOfProcess())
+                [pluginView setFrameSize: size];
+
             wrapper.resizeToFitView();
+        }
       #else
         [pluginView setBounds: CGRectMake (0.f, 0.f, static_cast<int> (size.width), static_cast<int> (size.height))];
         wrapper.setSize (static_cast<int> (size.width), static_cast<int> (size.height));
@@ -129,8 +136,12 @@ private:
         Boolean isWritable = false;
 
        #if JUCE_MAC
-        if (AudioUnitGetPropertyInfo (plugin.getAudioUnitHandle(), kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global,
-                                      0, &dataSize, &isWritable) == noErr
+        // A plug-in loaded out of process still advertises the Cocoa view of its bundle, but that view
+        // would run in this process and talk to a proxy; the view controller request below delivers
+        // the view rendered in the process where the plug-in runs.
+        if (! plugin.isLoadedOutOfProcess()
+             && AudioUnitGetPropertyInfo (plugin.getAudioUnitHandle(), kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global,
+                                          0, &dataSize, &isWritable) == noErr
              && dataSize != 0
              && AudioUnitGetPropertyInfo (plugin.getAudioUnitHandle(), kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global,
                                           0, &dataSize, &isWritable) == noErr)

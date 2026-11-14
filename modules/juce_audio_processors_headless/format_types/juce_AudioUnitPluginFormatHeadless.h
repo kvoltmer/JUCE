@@ -50,6 +50,34 @@ public:
     AudioUnitPluginFormatHeadless() = default;
 
     //==============================================================================
+    /** Chooses which plug-ins are loaded into a separate process.
+
+        AUv3 plug-ins always run in the system's hosting service. AUv2 plug-ins are
+        loaded into the host process by default. A sandboxed host can only do that for
+        AUv2 plug-ins that carry the sandbox-safe flag; the OS refuses every other one
+        (AudioComponentInstanceNew fails with -3000). Loading those out of process, as
+        Logic does, makes them usable from a sandboxed host at the cost of an
+        inter-process call per render block.
+
+        A plug-in that is loaded out of process is created asynchronously:
+        requiresUnblockedMessageThreadDuringCreation() returns true for it, and the
+        message thread must be free to run while it is created.
+    */
+    enum class ProcessIsolation
+    {
+        inProcess,            /**< AUv2 plug-ins are loaded into this process. */
+        whenSandboxRequires,  /**< AUv2 plug-ins without the sandbox-safe flag are loaded out of process
+                                   if this process is sandboxed; all others into this process. */
+        outOfProcess          /**< Every plug-in is loaded out of process. */
+    };
+
+    /** Sets where AUv2 plug-ins are loaded. Affects plug-ins created after the call. */
+    void setProcessIsolation (ProcessIsolation newIsolation) noexcept   { isolation = newIsolation; }
+
+    /** Returns where AUv2 plug-ins are loaded. */
+    ProcessIsolation getProcessIsolation() const noexcept               { return isolation; }
+
+    //==============================================================================
     static String getFormatName()                   { return "AudioUnit"; }
     String getName() const override                 { return getFormatName(); }
     bool canScanForPlugins() const override         { return true; }
@@ -69,6 +97,8 @@ private:
     void createPluginInstance (const PluginDescription&, double initialSampleRate,
                                int initialBufferSize, PluginCreationCallback) override;
     bool requiresUnblockedMessageThreadDuringCreation (const PluginDescription&) const override;
+
+    ProcessIsolation isolation = ProcessIsolation::inProcess;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioUnitPluginFormatHeadless)
 };

@@ -109,7 +109,7 @@ bool AudioUnitPluginFormatHeadless::requiresUnblockedMessageThreadDuringCreation
         if (AudioComponent auComp = AudioComponentFindNext (nullptr, &componentDesc))
         {
             if (AudioComponentGetDescription (auComp, &componentDesc) == noErr)
-                return AudioUnitFormatHelpers::isPluginAUv3 (componentDesc);
+                return AudioUnitFormatHelpers::shouldLoadOutOfProcess (componentDesc, isolation);
         }
     }
 
@@ -142,7 +142,7 @@ StringArray AudioUnitPluginFormatHeadless::searchPathsForPlugins (const FileSear
              || desc.componentType == kAudioUnitType_Mixer
              || desc.componentType == kAudioUnitType_MIDIProcessor)
         {
-            if (allowPluginsWhichRequireAsynchronousInstantiation || ! AudioUnitFormatHelpers::isPluginAUv3 (desc))
+            if (allowPluginsWhichRequireAsynchronousInstantiation || ! AudioUnitFormatHelpers::shouldLoadOutOfProcess (desc, isolation))
                 result.add (AudioUnitFormatHelpers::createPluginIdentifier (desc));
         }
     }

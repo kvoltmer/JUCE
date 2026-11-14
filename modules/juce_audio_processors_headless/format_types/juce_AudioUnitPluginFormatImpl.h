@@ -39,6 +39,7 @@
 #if JUCE_MAC
 #include <AudioUnit/AUCocoaUIView.h>
 #include <CoreAudioKit/AUGenericView.h>
+#include <Security/Security.h>
 
 #if JUCE_INTERNAL_HAS_ARA
  #include <ARA_API/ARAAudioUnit.h>
@@ -464,6 +465,50 @@ namespace AudioUnitFormatHelpers
     {
         return (desc.componentFlags & kAudioComponentFlag_IsV3AudioUnit) != 0;
     }
+
+    static bool isPluginSandboxSafe (const AudioComponentDescription& desc)
+    {
+        return (desc.componentFlags & kAudioComponentFlag_SandboxSafe) != 0;
+    }
+
+    static bool isThisProcessSandboxed()
+    {
+       #if JUCE_MAC
+        static const bool sandboxed = []
+        {
+            CFUniquePtr<SecTaskRef> task (SecTaskCreateFromSelf (nullptr));
+
+            if (task == nullptr)
+                return false;
+
+            CFUniquePtr<CFTypeRef> value (SecTaskCopyValueForEntitlement (task.get(), CFSTR ("com.apple.security.app-sandbox"), nullptr));
+
+            return value != nullptr
+                && CFGetTypeID (value.get()) == CFBooleanGetTypeID()
+                && CFBooleanGetValue ((CFBooleanRef) value.get());
+        }();
+
+        return sandboxed;
+       #else
+        return true;
+       #endif
+    }
+
+    static bool shouldLoadOutOfProcess (const AudioComponentDescription& desc,
+                                        AudioUnitPluginFormatHeadless::ProcessIsolation isolation)
+    {
+        if (isPluginAUv3 (desc))
+            return true;
+
+        switch (isolation)
+        {
+            case AudioUnitPluginFormatHeadless::ProcessIsolation::inProcess:           return false;
+            case AudioUnitPluginFormatHeadless::ProcessIsolation::whenSandboxRequires: return ! isPluginSandboxSafe (desc) && isThisProcessSandboxed();
+            case AudioUnitPluginFormatHeadless::ProcessIsolation::outOfProcess:        return true;
+        }
+
+        return false;
+    }
 }
 
 static inline bool hasARAExtension ([[maybe_unused]] AudioUnit audioUnit)
@@ -529,7 +574,7 @@ static std::shared_ptr<const ARA::ARAFactory> getARAFactory ([[maybe_unused]] Au
 struct VersionedAudioComponent
 {
     AudioComponent audioComponent = nullptr;
-    bool isAUv3 = false;
+    bool loadOutOfProcess = false;
 
     bool operator< (const VersionedAudioComponent& other) const { return audioComponent < other.audioComponent; }
 };
@@ -538,7 +583,7 @@ using AudioUnitCreationCallback = std::function<void (AudioUnit, OSStatus)>;
 
 static void createAudioUnit (VersionedAudioComponent versionedComponent, AudioUnitCreationCallback callback)
 {
-    if (versionedComponent.isAUv3)
+    if (versionedComponent.loadOutOfProcess)
     {
         AudioComponentInstantiate (versionedComponent.audioComponent,
                                    kAudioComponentInstantiation_LoadOutOfProcess,
@@ -595,9 +640,9 @@ static AudioComponentResult getAudioComponent (AudioUnitPluginFormatHeadless& fo
         return AudioComponentResult { errMessage };
     }
 
-    const bool isAUv3 = AudioUnitFormatHelpers::isPluginAUv3 (componentDesc);
+    const bool outOfProcess = shouldLoadOutOfProcess (componentDesc, format.getProcessIsolation());
 
-    return AudioComponentResult { { auComponent, isAUv3 } };
+    return AudioComponentResult { { auComponent, outOfProcess } };
 }
 
 static void getOrCreateARAAudioUnit (VersionedAudioComponent auComponent, std::function<void (AudioUnitSharedPtr)> callback)
@@ -877,9 +922,10 @@ public:
         StringArray auValueStrings;
     };
 
-    explicit AudioUnitPluginInstanceHeadless (AudioComponentInstance au)
+    explicit AudioUnitPluginInstanceHeadless (AudioComponentInstance au, bool wasLoadedOutOfProcess = false)
         : AudioPluginInstance (getBusesProperties (au)),
           auComponent (AudioComponentInstanceGetComponent (au)),
+          loadedOutOfProcess (wasLoadedOutOfProcess),
           audioUnit (au),
           eventListenerRef (nullptr),
           midiConcatenator (2048)
@@ -1219,7 +1265,7 @@ public:
 
     void createARAFactoryAsync (std::function<void (ARAFactoryWrapper)> cb) const override
     {
-        getOrCreateARAAudioUnit ({ auComponent, isAUv3 }, [origCb = std::move (cb)] (auto dylibKeepAliveAudioUnit)
+        getOrCreateARAAudioUnit ({ auComponent, loadedOutOfProcess }, [origCb = std::move (cb)] (auto dylibKeepAliveAudioUnit)
         {
             origCb (std::invoke ([&]
             {
@@ -1250,6 +1296,9 @@ public:
     bool producesMidi() const override                   { return producesMidiMessages; }
 
     AudioUnit getAudioUnitHandle() const noexcept override { return audioUnit; }
+
+    /** True if the plug-in runs in the system's hosting service rather than in this process. */
+    bool isLoadedOutOfProcess() const noexcept { return loadedOutOfProcess; }
 
     //==============================================================================
     // AudioProcessor methods:
@@ -1882,6 +1931,7 @@ private:
     bool wantsMidiMessages = false, producesMidiMessages = false,
          wasPlaying = false, prepared = false,
          isAUv3 = false, isMidiEffectPlugin = false;
+    const bool loadedOutOfProcess;
 
     struct AUBuffer
     {
@@ -2616,11 +2666,11 @@ static void createAudioUnitPluginInstance (AudioUnitPluginFormatHeadless& format
     }
 
     createAudioUnit (auComponentResult.component,
-                     [rate, blockSize, origCallback = std::move (callback)] (AudioUnit audioUnit, OSStatus err)
+                     [rate, blockSize, outOfProcess = auComponentResult.component.loadOutOfProcess, origCallback = std::move (callback)] (AudioUnit audioUnit, OSStatus err)
                      {
                         if (err == noErr)
                         {
-                            auto instance = std::make_unique<TypeToCreate> (audioUnit);
+                            auto instance = std::make_unique<TypeToCreate> (audioUnit, outOfProcess);
 
                             if (instance->initialise (rate, blockSize))
                                 origCallback (std::move (instance), {});
